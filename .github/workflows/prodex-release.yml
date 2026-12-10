@@ -1,0 +1,42 @@
+name: ProDex release
+
+# Builds the plugin from the tagged commit and attaches the zip to a GitHub release, which
+# ProDex's Grafana installs by URL until the errors-dataset fix ships upstream.
+on:
+  push:
+    tags: ["v*-prodex.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: go test ./pkg/...
+      - run: go run github.com/magefile/mage@v1.15.0 -v build:linux build:linuxARM64
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test "$(jq -r .info.version dist/plugin.json)" = "$version"
+          mv dist grafana-sentry-datasource
+          zip -qr "grafana-sentry-datasource-$version.zip" grafana-sentry-datasource
+          sha256sum "grafana-sentry-datasource-$version.zip" > "grafana-sentry-datasource-$version.zip.sha256"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" grafana-sentry-datasource-*.zip* \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Upstream ${GITHUB_REF_NAME%%-prodex.*} plus the errors-dataset fix for Events and Events Stats (grafana/sentry-datasource#754). Unsigned: load it with allow_loading_unsigned_plugins. Built by run ${{ github.run_id }} from ${{ github.sha }}."
